@@ -1,4 +1,4 @@
-import { WorldEvent, EventType, type CommandID, type ActorID, type PlaceID } from '@scaffold';
+import { WorldEvent, EventType, type CommandID, type ActorID, type PlaceID } from '../scaffold';
 import { type EffectType } from './types';
 
 /**

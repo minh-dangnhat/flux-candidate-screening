@@ -313,7 +313,7 @@ describe('narrative integration', () => {
     expect(events).toHaveLength(1);
 
     // Feed actor name and event to renderEffectStart.
-    const narrative = renderEffectStart(actor.name, events[0] as EffectDidStart);
+    const narrative = renderEffectStart(actor.name, events[0] as unknown as EffectDidStart);
 
     // Assert the output matches the expected narrative string.
     expect(narrative).toBe('Kael is afflicted with Poison (intensity 5).');
@@ -341,9 +341,133 @@ describe('narrative integration', () => {
     expect(events).toHaveLength(1);
 
     // Feed actor name and event to renderEffectEnd.
-    const narrative = renderEffectEnd(actor.name, events[0] as EffectDidEnd);
+    const narrative = renderEffectEnd(actor.name, events[0] as unknown as EffectDidEnd);
 
     // Assert the output matches the expected narrative string.
     expect(narrative).toBe('Poison on Kael has ended.');
+  });
+});
+
+describe('getEffectMagnitude', () => {
+  it('should return 0 for an effect that was never applied', () => {
+    const effects = createEffects();
+    expect(getEffectMagnitude(effects, EffectType.STUNNED)).toBe(0);
+  });
+
+  it('should return the stored magnitude even when the effect is inactive', () => {
+    // The slot retains its value after clear; callers guard with isEffectActive.
+    const effects = createEffects();
+    const expiry: SmiTimestamp = [NOW_SEC + 30, 0];
+    applyEffect(effects, EffectType.POISONED, 7, expiry);
+    clearEffect(effects, EffectType.POISONED);
+    expect(getEffectMagnitude(effects, EffectType.POISONED)).toBe(7);
+  });
+});
+
+describe('overwrite behaviour', () => {
+  it('should reactivate a cleared effect when applyEffect is called again', () => {
+    const effects = createEffects();
+    const expiry1: SmiTimestamp = [NOW_SEC + 30, 0];
+    applyEffect(effects, EffectType.POISONED, 5, expiry1);
+    clearEffect(effects, EffectType.POISONED);
+
+    const expiry2: SmiTimestamp = [NOW_SEC + 60, 0];
+    applyEffect(effects, EffectType.POISONED, 8, expiry2);
+
+    expect(isEffectActive(effects, EffectType.POISONED)).toBe(true);
+    expect(getEffectMagnitude(effects, EffectType.POISONED)).toBe(8);
+  });
+
+  it('should convert a timed effect to permanent when applyPermanentEffect is called', () => {
+    const effects = createEffects();
+    const expiry: SmiTimestamp = [NOW_SEC + 5, 0];
+    applyEffect(effects, EffectType.WEAKENED, 4, expiry);
+    applyPermanentEffect(effects, EffectType.WEAKENED, 9);
+
+    expect(getEffectMagnitude(effects, EffectType.WEAKENED)).toBe(9);
+
+    // Tick well past the original expiry — effect must still be active
+    const now: SmiTimestamp = [NOW_SEC + 20, 0];
+    const expired = tickEffects(effects, now);
+    expect(isEffectActive(effects, EffectType.WEAKENED)).toBe(true);
+    expect(expired).toHaveLength(0);
+  });
+
+  it('should convert a permanent effect to timed when applyEffect is called', () => {
+    const effects = createEffects();
+    applyPermanentEffect(effects, EffectType.BLESSED, 2);
+    const expiry: SmiTimestamp = [NOW_SEC + 5, 0];
+    applyEffect(effects, EffectType.BLESSED, 6, expiry);
+
+    expect(getEffectMagnitude(effects, EffectType.BLESSED)).toBe(6);
+
+    const now: SmiTimestamp = [NOW_SEC + 5, 0];
+    const expired = tickEffects(effects, now);
+    expect(isEffectActive(effects, EffectType.BLESSED)).toBe(false);
+    expect(expired).toHaveLength(1);
+    expect(expired[0].effectType).toBe(EffectType.BLESSED);
+  });
+});
+
+describe('tickEffects — additional edge cases', () => {
+  it('should skip an inactive effect even if its expiry is in the past', () => {
+    // Effect was manually cleared before the tick; should not appear in expired list.
+    const effects = createEffects();
+    const expiry: SmiTimestamp = [NOW_SEC - 5, 0];
+    applyEffect(effects, EffectType.STUNNED, 3, expiry);
+    clearEffect(effects, EffectType.STUNNED);
+
+    const now: SmiTimestamp = [NOW_SEC, NOW_MS];
+    const expired = tickEffects(effects, now);
+    expect(expired).toHaveLength(0);
+  });
+
+  it('should only expire the timed effect when active permanent and active timed coexist', () => {
+    const effects = createEffects();
+    applyPermanentEffect(effects, EffectType.BLESSED, 2);
+    const expiry: SmiTimestamp = [NOW_SEC - 1, 0];
+    applyEffect(effects, EffectType.POISONED, 5, expiry);
+
+    const now: SmiTimestamp = [NOW_SEC, NOW_MS];
+    const expired = tickEffects(effects, now);
+
+    expect(isEffectActive(effects, EffectType.BLESSED)).toBe(true);
+    expect(isEffectActive(effects, EffectType.POISONED)).toBe(false);
+    expect(expired).toHaveLength(1);
+    expect(expired[0].effectType).toBe(EffectType.POISONED);
+  });
+
+  it('should not expire a timed effect that sits between two expired ones', () => {
+    const effects = createEffects();
+    const pastExpiry: SmiTimestamp = [NOW_SEC - 10, 0];
+    const futureExpiry: SmiTimestamp = [NOW_SEC + 10, 0];
+
+    applyEffect(effects, EffectType.POISONED, 5, pastExpiry);
+    applyEffect(effects, EffectType.STUNNED, 3, futureExpiry);
+    applyEffect(effects, EffectType.WEAKENED, 2, pastExpiry);
+
+    const now: SmiTimestamp = [NOW_SEC, NOW_MS];
+    const expired = tickEffects(effects, now);
+
+    expect(isEffectActive(effects, EffectType.STUNNED)).toBe(true);
+    expect(expired).toHaveLength(2);
+  });
+});
+
+describe('resetEffects — reuse after reset', () => {
+  it('should allow effects to be applied normally after the container is reset', () => {
+    const effects = createEffects();
+    const expiry: SmiTimestamp = [NOW_SEC + 30, 0];
+    applyEffect(effects, EffectType.POISONED, 5, expiry);
+    applyPermanentEffect(effects, EffectType.BLESSED, 1);
+    resetEffects(effects);
+
+    const newExpiry: SmiTimestamp = [NOW_SEC + 60, 0];
+    applyEffect(effects, EffectType.STUNNED, 10, newExpiry);
+
+    expect(isEffectActive(effects, EffectType.POISONED)).toBe(false);
+    expect(isEffectActive(effects, EffectType.BLESSED)).toBe(false);
+    expect(isEffectActive(effects, EffectType.STUNNED)).toBe(true);
+    expect(getEffectMagnitude(effects, EffectType.STUNNED)).toBe(10);
   });
 });

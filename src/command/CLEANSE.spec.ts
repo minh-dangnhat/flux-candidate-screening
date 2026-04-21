@@ -12,7 +12,6 @@ import {
   EffectType,
   EventType,
   ErrorCode,
-  CommandType,
   createTransformerContext,
   type TransformerContext,
   Actor,
@@ -132,7 +131,7 @@ describe('CLEANSE reducer', () => {
     const events = context.getDeclaredEventsByType(EventType.EFFECT_DID_END);
     expect(events).toHaveLength(1);
 
-    const narrative = renderEffectEnd(mira.name, events[0] as EffectDidEnd);
+    const narrative = renderEffectEnd(mira.name, events[0] as unknown as EffectDidEnd);
     expect(narrative).toBe('Stun on Mira has ended.');
   });
 
@@ -182,5 +181,52 @@ describe('CLEANSE reducer', () => {
     const errors = context.getDeclaredErrors();
     expect(errors).toHaveLength(1);
     expect(errors[0].code).toBe(ErrorCode.ACTOR_NOT_FOUND_IN_PLACE);
+  });
+
+  it('should declare EFFECT_NOT_ACTIVE when the same effect is cleansed twice', () => {
+    // First CLEANSE succeeds; second must fail because the effect is now inactive.
+    const expiry: SmiTimestamp = [1_740_000_090, 0];
+    applyEffect(actor.effects, EffectType.POISONED, 5, expiry);
+    command.effectType = EffectType.POISONED;
+    reducer(context, command);
+
+    const context2 = createTransformerContext();
+    context2.world.actors.set(ALICE_ID, actor);
+    context2.world.places.set(PLACE_ID, place);
+    const command2 = new CleanseCommand();
+    command2.id = TRACE;
+    command2.actor = ALICE_ID;
+    command2.location = PLACE_ID;
+    command2.effectType = EffectType.POISONED;
+
+    reducer(context2, command2);
+
+    const errors = context2.getDeclaredErrors();
+    expect(errors).toHaveLength(1);
+    expect(errors[0].code).toBe(ErrorCode.EFFECT_NOT_ACTIVE);
+  });
+
+  it('should leave other active effects untouched', () => {
+    const expiry: SmiTimestamp = [1_740_000_090, 0];
+    applyEffect(actor.effects, EffectType.POISONED, 5, expiry);
+    applyEffect(actor.effects, EffectType.STUNNED, 3, expiry);
+    command.effectType = EffectType.POISONED;
+
+    reducer(context, command);
+
+    expect(isEffectActive(actor.effects, EffectType.POISONED)).toBe(false);
+    expect(isEffectActive(actor.effects, EffectType.STUNNED)).toBe(true);
+  });
+
+  it('should set the correct effectType on the EffectDidEnd event', () => {
+    const expiry: SmiTimestamp = [1_740_000_090, 0];
+    applyEffect(actor.effects, EffectType.WEAKENED, 2, expiry);
+    command.effectType = EffectType.WEAKENED;
+
+    reducer(context, command);
+
+    const events = context.getDeclaredEventsByType(EventType.EFFECT_DID_END);
+    expect(events).toHaveLength(1);
+    expect((events[0] as unknown as EffectDidEnd).effectType).toBe(EffectType.WEAKENED);
   });
 });
